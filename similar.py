@@ -7,7 +7,7 @@ from typing import Optional
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Label, ListView  # Label used in _compose_header
+from textual.widgets import DataTable, Label, ListView  # Label used in _compose_header
 
 from rich.text import Text
 from db import Card, CardDB, parse_query
@@ -193,10 +193,10 @@ class SimilarCardsScreen(CardListScreen):
                     state=state,
                 ))
 
-        lv = self.query_one("#card-list", ListView)
-        lv.focus()
+        table = self.query_one("#card-list", DataTable)
+        table.focus()
         if self._results:
-            lv.index = 0
+            table.move_cursor(row=0)
 
     def on_attribute_chip_state_changed(self, event: AttributeChip.StateChanged) -> None:
         self._chip_states[event.chip.key] = event.chip.state

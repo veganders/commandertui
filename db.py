@@ -308,6 +308,7 @@ class Atom:
     """Single predicate, e.g. Atom('o', 'draw a card')."""
     key: str
     value: str
+    compiled: object = None  # precomputed derived value; avoids per-card recomputation
 
 
 @dataclass
@@ -593,12 +594,28 @@ def _parse_colon_atom(key: str, rest: str) -> Atom:
     Handles three forms: quoted (`"…"` with `\"` escape), regex (`/…/` with
     `\\/` escape), and plain.  Regex validity is checked later in
     `_validate_atom`; this function is non-raising.
+
+    Precomputes derived values into `Atom.compiled` so `_eval_atom` avoids
+    repeating the derivation on every card.
     """
     if len(rest) >= 2 and rest[0] == '"' and rest[-1] == '"':
         rest = rest[1:-1].replace('\\"', '"')
     elif rest.startswith('/') and rest.endswith('/') and len(rest) >= 2:
         rest = '/' + rest[1:-1].replace('\\/', '/') + '/'
-    return Atom(key=key.lower(), value=rest)
+    k = key.lower()
+    compiled: object = None
+    if k == 'id':
+        m = _VALUE_CMP_RE.match(rest)
+        op, raw = (m.group(1), m.group(2)) if m else (None, rest)
+        target = frozenset() if raw.upper() == 'C' else frozenset(ch.upper() for ch in raw if ch.upper() in "WUBRG")
+        compiled = (op, target)
+    elif k == 'c':
+        compiled = frozenset(ch.upper() for ch in rest if ch.isalpha())
+    elif k in ('t', 'type', 'kw', 'keyword', 'r', 'rarity', 'otag'):
+        rest = _norm_tag(rest) if k == 'otag' else rest.lower()
+    elif k in ('o', 'oracle') and not (rest.startswith('/') and rest.endswith('/')):
+        rest = rest.lower()
+    return Atom(key=k, value=rest, compiled=compiled)
 
 
 def _parse_filter(token: str) -> QueryNode:
@@ -609,11 +626,14 @@ def _parse_filter(token: str) -> QueryNode:
     m = _FILTER_CMP_RE.match(token)
     if m:
         key, op, val = m.groups()
-        return Atom(key=key.lower(), value=f'{op}{val}')
+        key = key.lower()
+        if key == 'id':
+            return _parse_colon_atom(key, f'{op}{val}')
+        return Atom(key=key, value=f'{op}{val}')
     if ':' in token:
         key, _, rest = token.partition(':')
         return _parse_colon_atom(key, rest)
-    return Atom(key='name', value=token)
+    return Atom(key='name', value=token.lower())
 
 
 def parse_query(query: str) -> QueryNode:
@@ -701,27 +721,21 @@ def _eval_atom(atom: Atom, card: Card, tags: list[str], tags_norm: frozenset[str
                     return any(pat.search(f.oracle_text) for f in card.faces)
                 except re.error:
                     return False
-            q = value.lower()
-            return any(q in f.oracle_text.lower() for f in card.faces)
+            return any(value in f.oracle_text.lower() for f in card.faces)
         case 't' | 'type':
-            return value.lower() in type_tokens
+            return value in type_tokens
         case 'id':
-            m = _VALUE_CMP_RE.match(value)
-            op, raw = (m.group(1), m.group(2)) if m else (None, value)
-            target = set() if raw.lower() == 'c' else {ch.upper() for ch in raw if ch.upper() in "WUBRG"}
-            if not target and raw.lower() != 'c':
-                return False
-            card_ci = set(card.color_identity)
+            op, target = atom.compiled
+            card_ci = frozenset(card.color_identity)
             return card_ci == target if op == '=' else card_ci <= target
         case 'c':
-            color_set = {ch.upper() for ch in value if ch.isalpha()}
-            return color_set <= set(card.colors)
+            return atom.compiled <= set(card.colors)
         case 'otag':
-            return _norm_tag(value) in tags_norm
+            return value in tags_norm
         case 'kw' | 'keyword':
-            return value.lower() in card.keywords
+            return value in card.keywords
         case 'r' | 'rarity':
-            return card.rarity.lower() == value.lower()
+            return card.rarity == value
         case 'mv':
             m = _VALUE_CMP_RE.match(value)
             op, num = (m.group(1), m.group(2)) if m else ('=', value)
@@ -809,7 +823,7 @@ def _eval_atom(atom: Atom, card: Card, tags: list[str], tags_norm: frozenset[str
                     return True
             return False
         case _:
-            return value.lower() in card.name.lower()
+            return value in card.name.lower()
 
 
 def _eval_node(node: QueryNode, card: Card, tags: list[str], tags_norm: frozenset[str],

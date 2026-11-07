@@ -8,10 +8,10 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.screen import Screen
-from textual.widgets import Footer, Input, Label, ListItem, ListView
+from textual.widgets import DataTable, Footer, Input, Label, ListItem, ListView
 
 from rich.text import Text
-from db import And, Atom, Card, CardDB, parse_query, validate_query
+from db import And, Atom, Card, CardDB, _parse_colon_atom, parse_query, validate_query
 from models import MAYBEBOARD, CardEntry, CardRole, Deck, Group
 from partner import partner_mode, partner_filter
 from settings import Settings
@@ -118,7 +118,7 @@ class CardListScreen(Screen):
     def compose(self) -> ComposeResult:
         yield from self._compose_header()
         with Horizontal(id="cl-bottom"):
-            yield ListView(id="card-list")
+            yield DataTable(id="card-list", cursor_type="row", show_header=False)
             yield CardDetail()
         yield Footer()
 
@@ -171,38 +171,29 @@ class CardListScreen(Screen):
             return pfx + extra + base, True
         return Text("     ") + extra + base, False
 
-    def _make_item(self, card: Card, currency: str) -> ListItem:
-        content, selected = self._item_content(card, currency)
-        return ListItem(Label(content), classes="result-selected" if selected else "")
-
     def _rebuild_list(self, restore_index: bool = True) -> None:
-        lv = self.query_one(f"#{self._LIST_ID}", ListView)
-        old_idx = lv.index if restore_index else None
-        lv.clear()
+        table = self.query_one(f"#{self._LIST_ID}", DataTable)
+        if not table.columns:
+            table.add_column("Card", key="card")
+        old_row = table.cursor_row if restore_index else 0
+        table.clear()
         currency = self._settings.currency
         for card in self._results:
-            lv.append(self._make_item(card, currency))
-        if old_idx is not None and 0 <= old_idx < len(self._results):
-            lv.index = old_idx
+            content, _ = self._item_content(card, currency)
+            table.add_row(content, key=card.oracle_id)
+        if self._results:
+            table.move_cursor(row=min(old_row, len(self._results) - 1))
 
     def _refresh_results_for(self, *oracle_ids: str) -> None:
-        """Update only the list items whose oracle_id is in oracle_ids."""
+        """Update only the rows whose oracle_id is in oracle_ids."""
         id_set = set(oracle_ids)
-        changed = {i: card for i, card in enumerate(self._results) if card.oracle_id in id_set}
-        if not changed:
-            return
-        lv = self.query_one(f"#{self._LIST_ID}", ListView)
-        items = list(lv.children)
+        table = self.query_one(f"#{self._LIST_ID}", DataTable)
         currency = self._settings.currency
-        for i, card in changed.items():
-            if i >= len(items):
+        for card in self._results:
+            if card.oracle_id not in id_set:
                 continue
-            content, selected = self._item_content(card, currency)
-            items[i].query_one(Label).update(content)
-            if selected:
-                items[i].add_class("result-selected")
-            else:
-                items[i].remove_class("result-selected")
+            content, _ = self._item_content(card, currency)
+            table.update_cell(card.oracle_id, "card", content)
 
     # ── events ─────────────────────────────────────────────────────────────────
 
@@ -223,16 +214,16 @@ class CardListScreen(Screen):
             return
         if event.key in ("down", "tab") and isinstance(self.focused, Input):
             if not (self._suggestions and self._suggestions.visible):
-                lv = self.query_one(f"#{self._LIST_ID}", ListView)
-                lv.focus()
+                table = self.query_one(f"#{self._LIST_ID}", DataTable)
+                table.focus()
                 if self._results:
-                    lv.index = 0
+                    table.move_cursor(row=0)
                 event.stop()
 
-    def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
-        if event.list_view.id != self._LIST_ID:
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.data_table.id != self._LIST_ID:
             return
-        idx = event.list_view.index
+        idx = event.cursor_row
         card = self._results[idx] if idx is not None and 0 <= idx < len(self._results) else None
         self._current_card = card
         self.query_one(CardDetail).show_card(card, self._db, self._deck, self._settings)
@@ -340,6 +331,7 @@ class SearchScreen(CardListScreen):
         self._title = title
         self._initial_query = initial_query
         self._suggestions = FilterSuggestions(self, "#srch-input", "#srch-suggest", filter_candidates or {})
+        self._implied: Optional[Atom] = self._build_implied_node()
 
     def _compose_header(self) -> ComposeResult:
         with Horizontal(id="srch-bar"):
@@ -407,12 +399,15 @@ class SearchScreen(CardListScreen):
         self._results = results[:300]
         self._rebuild_list(restore_index=False)
 
-    def _implied_node(self) -> Optional[Atom]:
+    def _build_implied_node(self) -> Optional[Atom]:
         if self._mode == MODE_GROUP:
             ci = self._deck_color_identity()
             if ci:
-                return Atom(key="id", value="".join(sorted(ci)))
+                return _parse_colon_atom("id", "".join(sorted(ci)))
         return None
+
+    def _implied_node(self) -> Optional[Atom]:
+        return self._implied
 
     # ── actions (override base with mode-awareness and input-focus guard) ───────
 
