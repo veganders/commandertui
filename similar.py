@@ -34,7 +34,7 @@ def _card_attrs(card: Card, db: CardDB) -> frozenset[str]:
     filtering.  Namespacing prevents collisions between the three sources.
     """
     return (
-        {f"tag:{t}" for t in db.get_leaf_tags(card.oracle_id)}
+        {f"tag:{t}" for t in db.get_tags(card.oracle_id)}
         | {f"kw:{k}" for k in card.keywords}
         | {f"type:{t}" for t in db.get_type_tokens(card.oracle_id)}
     )
