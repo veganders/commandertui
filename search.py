@@ -154,7 +154,7 @@ class CardListScreen(Screen):
         entry = self._deck.get_entry(card.oracle_id)
         return entry is not None and entry.is_maybe()
 
-    def _item_content(self, card: Card, currency: str) -> tuple[Text, bool]:
+    def _item_content(self, card: Card, currency: str, in_deck_color: str = "") -> tuple[Text, bool]:
         """Return (label_text, is_selected) for a card row.
 
         Shared by _make_item and _refresh_results_for so the rendering logic
@@ -165,11 +165,15 @@ class CardListScreen(Screen):
         base = card.display_label(currency, self._deck.get_printing_idx(card, currency))
         extra = self._card_extra_prefix(card)
         if maybe:
-            return Text(" [M] ") + extra + base, True
+            pfx = Text(" [M] ", style=in_deck_color)
+            return pfx + extra + base, True
         if count:
-            pfx = Text(f"[{count}] " if count > 1 else " [+] ")
+            pfx = Text(f"[{count}] " if count > 1 else " [+] ", style=in_deck_color)
             return pfx + extra + base, True
         return Text("     ") + extra + base, False
+
+    def _in_deck_color(self) -> str:
+        return self.app.theme_variables.get("success", "")
 
     def _rebuild_list(self, restore_index: bool = True) -> None:
         table = self.query_one(f"#{self._LIST_ID}", DataTable)
@@ -178,8 +182,9 @@ class CardListScreen(Screen):
         old_row = table.cursor_row if restore_index else 0
         table.clear()
         currency = self._settings.currency
+        in_deck_color = self._in_deck_color()
         for card in self._results:
-            content, _ = self._item_content(card, currency)
+            content, _ = self._item_content(card, currency, in_deck_color)
             table.add_row(content, key=card.oracle_id)
         if self._results:
             table.move_cursor(row=min(old_row, len(self._results) - 1))
@@ -189,10 +194,11 @@ class CardListScreen(Screen):
         id_set = set(oracle_ids)
         table = self.query_one(f"#{self._LIST_ID}", DataTable)
         currency = self._settings.currency
+        in_deck_color = self._in_deck_color()
         for card in self._results:
             if card.oracle_id not in id_set:
                 continue
-            content, _ = self._item_content(card, currency)
+            content, _ = self._item_content(card, currency, in_deck_color)
             table.update_cell(card.oracle_id, "card", content)
 
     # ── events ─────────────────────────────────────────────────────────────────
