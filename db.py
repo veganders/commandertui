@@ -1,9 +1,10 @@
 """In-memory card database built from Scryfall bulk data."""
 
 import json
+import locale
 import re
 from dataclasses import dataclass, field
-from datetime import date  # used by _card_passes_filter
+from datetime import date, datetime  # date used by _card_passes_filter
 from rich.text import Text
 from pathlib import Path
 from typing import Callable, Optional, Union
@@ -335,12 +336,33 @@ class AtLeastN:
 
 QueryNode = Union[Atom, And, Or, Not, AtLeastN]
 
-_FILTER_CMP_RE = re.compile(r'^(mv|eur|usd|tix|power|toughness|loyalty|id)([<>]=?|=)(.+)$', re.IGNORECASE)
+_FILTER_CMP_RE = re.compile(r'^(mv|eur|usd|tix|power|toughness|loyalty|id|released)([<>]=?|=)(.+)$', re.IGNORECASE)
 _VALUE_CMP_RE = re.compile(r'^([<>]=?|=)(.+)$')
 _CMP_OPS: dict = {
     '=': float.__eq__, '<': float.__lt__, '>': float.__gt__,
     '<=': float.__le__, '>=': float.__ge__,
 }
+_DATE_CMP_OPS: dict = {
+    '=': str.__eq__, '<': str.__lt__, '>': str.__gt__,
+    '<=': str.__le__, '>=': str.__ge__,
+}
+_DATE_FORMATS = ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d.%m.%Y", "%Y/%m/%d"]
+
+
+def _parse_date_to_iso(raw: str) -> str | None:
+    """Parse a date string using the system locale format, then common fallbacks.
+    Returns an ISO YYYY-MM-DD string, or None if unparseable."""
+    try:
+        fmt = locale.nl_langinfo(locale.D_FMT)
+        return datetime.strptime(raw, fmt).strftime("%Y-%m-%d")
+    except (ValueError, AttributeError):
+        pass
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(raw, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
 _MANA_TOKEN_RE = re.compile(r'\{([^}]+)\}|(\d+)|([a-zA-Z])')
 
 _LAMBDA_VARS = frozenset({'power', 'toughness', 'mv', 'loyalty'})
@@ -611,6 +633,11 @@ def _parse_colon_atom(key: str, rest: str) -> Atom:
         compiled = (op, target)
     elif k == 'c':
         compiled = frozenset(ch.upper() for ch in rest if ch.isalpha())
+    elif k == 'released':
+        m = _VALUE_CMP_RE.match(rest)
+        op, raw_date = (m.group(1), m.group(2)) if m else ('=', rest)
+        iso = _parse_date_to_iso(raw_date)
+        compiled = (op, iso) if iso else None
     elif k in ('t', 'type', 'kw', 'keyword', 'r', 'rarity', 'otag'):
         rest = _norm_tag(rest) if k == 'otag' else rest.lower()
     elif k in ('o', 'oracle') and not (rest.startswith('/') and rest.endswith('/')):
@@ -627,7 +654,7 @@ def _parse_filter(token: str) -> QueryNode:
     if m:
         key, op, val = m.groups()
         key = key.lower()
-        if key == 'id':
+        if key in ('id', 'released'):
             return _parse_colon_atom(key, f'{op}{val}')
         return Atom(key=key, value=f'{op}{val}')
     if ':' in token:
@@ -777,6 +804,11 @@ def _eval_atom(atom: Atom, card: Card, tags: list[str], tags_norm: frozenset[str
             fn = _CMP_OPS.get(op, float.__eq__)
             prices = [p.prices[key] for p in card.printings if key in p.prices]
             return bool(prices) and fn(min(prices), threshold)
+        case 'released':
+            if atom.compiled is None or not card.released_at:
+                return False
+            op, iso_date = atom.compiled
+            return _DATE_CMP_OPS.get(op, str.__eq__)(card.released_at, iso_date)
         case 'is':
             pred = _IS_PREDICATES.get(value.lower())
             return pred(card) if pred is not None else False
@@ -842,6 +874,8 @@ def _eval_node(node: QueryNode, card: Card, tags: list[str], tags_norm: frozense
 
 
 def _validate_atom(atom: Atom) -> bool:
+    if atom.key == 'released':
+        return atom.compiled is not None
     if atom.key in ('mv', 'power', 'toughness', 'eur', 'usd', 'tix'):
         m = _VALUE_CMP_RE.match(atom.value)
         _, num = (m.group(1), m.group(2)) if m else ('=', atom.value)
